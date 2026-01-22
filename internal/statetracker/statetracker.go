@@ -22,17 +22,19 @@ type StateTracker struct {
 	sync.RWMutex
 	files map[string]string // key: filename, value: sha256 hash sum of file
 
-	bc     *bunnyclient.BunnyClient
-	w      io.Writer
-	dryRun bool
+	bc       *bunnyclient.BunnyClient
+	w        io.Writer
+	dryRun   bool
+	excludes []string
 }
 
-func New(bc *bunnyclient.BunnyClient, w io.Writer, dryRun bool) *StateTracker {
+func New(bc *bunnyclient.BunnyClient, w io.Writer, dryRun bool, excludes []string) *StateTracker {
 	return &StateTracker{
-		files:  make(map[string]string),
-		bc:     bc,
-		w:      w,
-		dryRun: dryRun,
+		files:    make(map[string]string),
+		bc:       bc,
+		w:        w,
+		dryRun:   dryRun,
+		excludes: excludes,
 	}
 }
 
@@ -79,6 +81,16 @@ func (s *StateTracker) Sync(ctx context.Context, srcDir string) error {
 			if err != nil {
 				return err
 			}
+
+			if exclude, err := s.exclude(info.Name()); err != nil {
+				return err
+			} else if exclude {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+
 			if !info.Mode().IsRegular() {
 				return nil
 			}
@@ -205,4 +217,14 @@ func getSha256Hash(b []byte) string {
 	hash := sha256.Sum256(b)
 
 	return strings.ToUpper(hex.EncodeToString(hash[:]))
+}
+
+func (s *StateTracker) exclude(name string) (bool, error) {
+	for _, exclude := range s.excludes {
+		matched, err := filepath.Match(exclude, name)
+		if err != nil || matched {
+			return matched, err
+		}
+	}
+	return false, nil
 }
