@@ -13,6 +13,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/skibish/bunnysync/internal/bunnyclient"
+	"github.com/skibish/bunnysync/internal/filter"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -22,19 +23,19 @@ type StateTracker struct {
 	sync.RWMutex
 	files map[string]string // key: filename, value: sha256 hash sum of file
 
-	bc       *bunnyclient.BunnyClient
-	w        io.Writer
-	dryRun   bool
-	excludes []string
+	bc     *bunnyclient.BunnyClient
+	w      io.Writer
+	dryRun bool
+	filter *filter.Filter
 }
 
-func New(bc *bunnyclient.BunnyClient, w io.Writer, dryRun bool, excludes []string) *StateTracker {
+func New(bc *bunnyclient.BunnyClient, w io.Writer, dryRun bool, filter *filter.Filter) *StateTracker {
 	return &StateTracker{
-		files:    make(map[string]string),
-		bc:       bc,
-		w:        w,
-		dryRun:   dryRun,
-		excludes: excludes,
+		files:  make(map[string]string),
+		bc:     bc,
+		w:      w,
+		dryRun: dryRun,
+		filter: filter,
 	}
 }
 
@@ -82,15 +83,6 @@ func (s *StateTracker) Sync(ctx context.Context, srcDir string) error {
 				return err
 			}
 
-			if exclude, err := s.exclude(info.Name()); err != nil {
-				return err
-			} else if exclude {
-				if info.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-
 			if !info.Mode().IsRegular() {
 				return nil
 			}
@@ -112,6 +104,16 @@ func (s *StateTracker) Sync(ctx context.Context, srcDir string) error {
 					return err
 				}
 				correctedFilePath := filepath.ToSlash(strings.TrimPrefix(path, srcDir)[1:])
+
+				// Filter
+				if s.filter.Exclude(correctedFilePath) {
+					s.delete(correctedFilePath)
+					if gctx.Err() != nil {
+						return gctx.Err()
+					}
+					continue
+				}
+
 				hash := getSha256Hash(b)
 				remoteHash, ok := s.get(correctedFilePath)
 				symbol := "~"
@@ -163,6 +165,14 @@ func (s *StateTracker) cleanup(ctx context.Context) error {
 			defer func() {
 				<-semaphore
 			}()
+
+			// Filter
+			if s.filter.Exclude(fname) {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return nil
+			}
 
 			fmt.Fprintf(s.w, "- %s\n", fname)
 			if !s.dryRun {
@@ -217,14 +227,4 @@ func getSha256Hash(b []byte) string {
 	hash := sha256.Sum256(b)
 
 	return strings.ToUpper(hex.EncodeToString(hash[:]))
-}
-
-func (s *StateTracker) exclude(name string) (bool, error) {
-	for _, exclude := range s.excludes {
-		matched, err := filepath.Match(exclude, name)
-		if err != nil || matched {
-			return matched, err
-		}
-	}
-	return false, nil
 }
