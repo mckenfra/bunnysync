@@ -25,14 +25,16 @@ type StateTracker struct {
 	bc     *bunnyclient.BunnyClient
 	w      io.Writer
 	dryRun bool
+	follow bool
 }
 
-func New(bc *bunnyclient.BunnyClient, w io.Writer, dryRun bool) *StateTracker {
+func New(bc *bunnyclient.BunnyClient, w io.Writer, dryRun bool, follow bool) *StateTracker {
 	return &StateTracker{
 		files:  make(map[string]string),
 		bc:     bc,
 		w:      w,
 		dryRun: dryRun,
+		follow: follow,
 	}
 }
 
@@ -75,7 +77,7 @@ func (s *StateTracker) Sync(ctx context.Context, srcDir string) error {
 
 	g.Go(func() error {
 		defer close(paths)
-		return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
+		return s.walk(srcDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return err
 			}
@@ -205,4 +207,54 @@ func getSha256Hash(b []byte) string {
 	hash := sha256.Sum256(b)
 
 	return strings.ToUpper(hex.EncodeToString(hash[:]))
+}
+
+const maxNestedLinks = 4
+
+func (s *StateTracker) walk(root string, fn filepath.WalkFunc) error {
+	if s.follow {
+		return s.walkLinks(root, "", 0, fn)
+	}
+	return filepath.Walk(root, fn)
+}
+
+func (s *StateTracker) walkLinks(root string, symlink string, depth uint, fn filepath.WalkFunc) error {
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+
+		// Handle symlink
+		if (info.Mode() & os.ModeSymlink) != 0 {
+			target, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return nil // Silently ignore broken links
+			}
+
+			info, err = os.Stat(target)
+			if err != nil {
+				return nil // Silently ignore broken links
+			}
+
+			if info.IsDir() {
+				if depth < maxNestedLinks {
+					if len(symlink) > 0 {
+						path = filepath.Join(symlink, path[len(root):])
+					}
+					return s.walkLinks(target, path, depth+1, fn)
+				}
+				return nil
+			}
+
+			if !info.Mode().IsRegular() {
+				return nil
+			}
+		}
+
+		if len(symlink) > 0 {
+			path = filepath.Join(symlink, path[len(root):])
+		}
+
+		return fn(path, info, err)
+	})
 }

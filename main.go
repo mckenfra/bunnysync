@@ -30,6 +30,7 @@ func run(w io.Writer, args []string) error {
 		password string
 		zoneName string
 		dryRun   bool
+		follow   bool
 	)
 
 	fs := flag.NewFlagSet("bunnysync", flag.ExitOnError)
@@ -38,6 +39,7 @@ func run(w io.Writer, args []string) error {
 	fs.StringVar(&password, "password", "", "storage password")
 	fs.StringVar(&zoneName, "zone-name", "", "storage zone name")
 	fs.BoolVar(&dryRun, "dry-run", false, "dry run (performs no changes to remote)")
+	fs.BoolVar(&follow, "follow", false, "include symlinked files")
 
 	err := fs.Parse(args)
 	if err != nil {
@@ -85,6 +87,7 @@ func run(w io.Writer, args []string) error {
 		bunnyclient.New(endpoint, zoneName, password),
 		w,
 		dryRun,
+		follow,
 	)
 
 	err = stateTracker.Initialize(ctx)
