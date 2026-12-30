@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -25,6 +26,8 @@ func main() {
 
 func run(w io.Writer, args []string) error {
 	var (
+		cmd      string
+		bunnyUri string
 		srcPath  string
 		endpoint string
 		password string
@@ -33,28 +36,67 @@ func run(w io.Writer, args []string) error {
 	)
 
 	fs := flag.NewFlagSet("bunnysync", flag.ExitOnError)
-	fs.StringVar(&srcPath, "src", "", "path to the directory to sync")
-	fs.StringVar(&endpoint, "endpoint", "https://storage.bunnycdn.com", "storage endpoint")
 	fs.StringVar(&password, "password", "", "storage password")
-	fs.StringVar(&zoneName, "zone-name", "", "storage zone name")
 	fs.BoolVar(&dryRun, "dry-run", false, "dry run (performs no changes to remote)")
+
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "%s\n", heading("NAME:"))
+		fmt.Fprintf(fs.Output(), "  %s\n", fs.Name())
+		fmt.Fprintln(fs.Output())
+		fmt.Fprintf(fs.Output(), "%s\n", heading("DESCRIPTION:"))
+		fmt.Fprintf(fs.Output(), "  Manage files on a Bunny storage endpoint.\n")
+		fmt.Fprintln(fs.Output())
+		fmt.Fprintf(fs.Output(), "%s\n", heading("USAGE:"))
+		fmt.Fprintf(fs.Output(), "  %s sync [OPTIONS] <LocalPath> <BunnyUri>\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "  %s ls   [OPTIONS] <BunnyUri>\n", fs.Name())
+		fmt.Fprintln(fs.Output())
+		fmt.Fprintf(fs.Output(), "%s\n", heading("OPTIONS:"))
+		fs.PrintDefaults()
+	}
+
+	if len(args) > 0 {
+		cmd = args[0]
+		args = args[1:]
+	}
+	if cmd == "" {
+		return fmt.Errorf("command is required")
+	}
 
 	err := fs.Parse(args)
 	if err != nil {
 		return fmt.Errorf("failed to parse flags: %w", err)
 	}
 
-	if srcPath == "" {
-		return fmt.Errorf("src is required")
+	switch cmd {
+	case "ls":
+		if len(fs.Args()) >= 2 {
+			bunnyUri = fs.Arg(1)
+		}
+	case "sync":
+		if len(fs.Args()) >= 2 {
+			srcPath = fs.Arg(1)
+		}
+		if len(fs.Args()) >= 3 {
+			bunnyUri = fs.Arg(2)
+		}
+
+		if srcPath == "" {
+			return fmt.Errorf("src is required")
+		}
+	default:
+		return fmt.Errorf("unrecognized command")
 	}
-	if endpoint == "" {
-		return fmt.Errorf("endpoint is required")
+
+	if bunnyUri == "" {
+		return fmt.Errorf("bunny uri is required")
 	}
 	if password == "" {
 		return fmt.Errorf("password is required")
 	}
-	if zoneName == "" {
-		return fmt.Errorf("zone-name is required")
+
+	endpoint, zoneName = parseUri(bunnyUri)
+	if endpoint == "" || zoneName == "" {
+		return fmt.Errorf("invalid bunny uri")
 	}
 
 	absSrcPath, err := filepath.Abs(srcPath)
@@ -103,4 +145,16 @@ func run(w io.Writer, args []string) error {
 func dirExists(path string) bool {
 	stat, err := os.Stat(path)
 	return err == nil && stat.IsDir()
+}
+
+func parseUri(uri string) (string, string) {
+	url, err := url.Parse(uri)
+	if err != nil {
+		return "", ""
+	}
+	return url.Host, url.Path
+}
+
+func heading(text string) string {
+	return fmt.Sprintf("\x1B[1;36m%s\x1B[22;39m", text)
 }
